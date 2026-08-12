@@ -1,18 +1,15 @@
 import fs from "fs/promises";
 import path from "path";
 import * as cheerio from "cheerio";
+import { fetchWithRetry, delay } from "./http.js";
 
 const CACHE_DIR = path.join("cache", "books");
 
-const USER_AGENT =
-  "FlyRankInternship-A9/1.0 (+https://github.com/your-username/polite-scraper)";
-
-const TIMEOUT_MS = 5000;
-
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 function getCacheFile(index) {
-  return path.join(CACHE_DIR, `book-${index}.html`);
+  return path.join(
+    CACHE_DIR,
+    `book-${index}.html`
+  );
 }
 
 async function fetchBookPage(url, index) {
@@ -20,47 +17,62 @@ async function fetchBookPage(url, index) {
 
   const cacheFile = getCacheFile(index);
 
+  // Check cache first
   try {
-    const html = await fs.readFile(cacheFile, "utf-8");
+    const cachedHtml = await fs.readFile(
+      cacheFile,
+      "utf-8"
+    );
 
     console.log(`CACHE HIT: book ${index}`);
 
-    return html;
+    return {
+      html: cachedHtml,
+      fromCache: true,
+    };
   } catch {
-    console.log(`FETCH: book ${index}`);
+    // Cache does not exist, so fetch from website.
   }
 
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent": USER_AGENT,
-    },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  console.log(`FETCH: book ${index}`);
 
-  if (response.status !== 200) {
-    throw new Error(`HTTP ${response.status}`);
-  }
+  const response = await fetchWithRetry(url);
 
   const html = await response.text();
 
-  await fs.writeFile(cacheFile, html, "utf-8");
+  await fs.writeFile(
+    cacheFile,
+    html,
+    "utf-8"
+  );
 
   console.log(`Saved: ${cacheFile}`);
 
-  return html;
+  return {
+    html,
+    fromCache: false,
+  };
 }
 
-function extractBookData(html, productUrl, sourcePage) {
+function extractBookData(
+  html,
+  productUrl,
+  sourcePage
+) {
   const $ = cheerio.load(html);
 
-  const title = $("div.product_main h1").text().trim();
+  const title = $("div.product_main h1")
+    .text()
+    .trim();
 
   const priceText = $("div.product_main .price_color")
     .first()
     .text()
     .trim();
 
-  const availabilityText = $("div.product_main .availability")
+  const availabilityText = $(
+    "div.product_main .availability"
+  )
     .text()
     .replace(/\s+/g, " ")
     .trim();
@@ -71,7 +83,8 @@ function extractBookData(html, productUrl, sourcePage) {
       ?.replace("star-rating", "")
       .trim() || "";
 
-  const descriptionElement = $("#product_description").next("p");
+  const descriptionElement =
+    $("#product_description").next("p");
 
   const description = descriptionElement.length
     ? descriptionElement.text().trim()
@@ -93,23 +106,34 @@ export async function extractBooks(books) {
   const records = [];
 
   for (let i = 0; i < books.length; i++) {
-    const { product_url, source_page } = books[i];
+    const {
+      product_url,
+      source_page,
+    } = books[i];
 
-    console.log(`\nExtracting book ${i + 1}/${books.length}`);
+    console.log(
+      `\nExtracting book ${i + 1}/${books.length}`
+    );
 
     try {
-      const html = await fetchBookPage(product_url, i + 1);
+      const result = await fetchBookPage(
+        product_url,
+        i + 1
+      );
 
       const record = extractBookData(
-        html,
+        result.html,
         product_url,
         source_page
       );
 
       records.push(record);
 
-      // Only delay when making a real request.
-      if (i < books.length - 1) {
+      // Delay only after a real HTTP request.
+      if (
+        !result.fromCache &&
+        i < books.length - 1
+      ) {
         await delay(500);
       }
     } catch (error) {
